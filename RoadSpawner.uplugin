@@ -1,0 +1,13 @@
+{
+  "FileVersion": 3,
+  "Version": 1,
+  "VersionName": "0.1.0",
+  "FriendlyName": "Road Spawner",
+  "Description": "Bake spline roads, intersections, shoulders and traffic markings to static meshes.",
+  "Category": "Level Design",
+  "CreatedBy": "MengXJ0410",
+  "DocsURL": "https://github.com/MengXJ0410/UE5-Road-Spawner",
+  "CanContainContent": false,
+  "IsBetaVersion": true,
+  "Modules": [{"Name":"RoadSpawner","Type":"Editor","LoadingPhase":"PostEngineInit"}]
+}
