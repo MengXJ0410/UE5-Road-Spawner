@@ -20,14 +20,14 @@ class ARoadSpawnerPath : public AActor
 public:
     ARoadSpawnerPath();
 
-    UPROPERTY(VisibleAnywhere, Category="Road")
+    UPROPERTY(VisibleAnywhere, Category="Road", meta=(ToolTip="编辑道路中心线。单车道默认沿绘制方向在右侧布灯。"))
     TObjectPtr<class USplineComponent> Path;
 
-    UPROPERTY(EditAnywhere, Category="Road")
+    UPROPERTY(EditAnywhere, Category="Road", meta=(ToolTip="选择车道数，同时决定道路宽度、默认路灯间距和布灯侧别。"))
     ERoadWidth Lanes = ERoadWidth::Two;
 
-    UPROPERTY(EditAnywhere, Category="Street Lights")
+    UPROPERTY(EditAnywhere, Category="Street Lights", meta=(ToolTip="单独设置这条样条道路的路灯。修改后点击 Bake Current Level 重新生成。"))
     FLampOptions StreetLights;
-    UFUNCTION(CallInEditor, BlueprintCallable, Category="Road")
+    UFUNCTION(CallInEditor, BlueprintCallable, Category="Road", meta=(ToolTip="重新生成当前关卡内所有样条道路、标线和自动路灯。只调整全局路灯参数时可用管理器单独重建路灯。"))
     void BakeCurrentLevel();
 };

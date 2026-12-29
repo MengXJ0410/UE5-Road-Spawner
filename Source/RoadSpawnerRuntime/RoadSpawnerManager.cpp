@@ -5,6 +5,8 @@
 #include "Components/DirectionalLightComponent.h"
 #include "Engine/StaticMesh.h"
 #include "Engine/World.h"
+#include "Engine/StaticMeshActor.h"
+#include "Engine/Level.h"
 #include "Materials/MaterialInterface.h"
 #include "Kismet/GameplayStatics.h"
 #include "Camera/PlayerCameraManager.h"
@@ -32,7 +34,72 @@ ARoadSpawnerManager::ARoadSpawnerManager()
     Poles->SetCanEverAffectNavigation(false);
     static ConstructorHelpers::FObjectFinder<UStaticMesh> Lamp(TEXT("/RoadSpawner/SM_StreetLight_B"));
     StreetLightMesh=Lamp.Object;
+    static ConstructorHelpers::FObjectFinder<UStaticMesh> Plane(TEXT("/Engine/BasicShapes/Plane"));
+    static ConstructorHelpers::FObjectFinder<UMaterialInterface> Patch(TEXT("/RoadSpawner/M_RoadFalloff"));
+    static ConstructorHelpers::FObjectFinder<UMaterialInterface> Halo(TEXT("/RoadSpawner/M_LampDistant"));
+    Quad=Plane.Object;
+    GroundMaterial=Patch.Object;
+    HaloMaterial=Halo.Object;
     Poles->SetCollisionProfileName(TEXT("BlockAll"));
+}
+
+// Two shared batches. Instance index matches Poles for the ground masks.
+void ARoadSpawnerManager::BuildDistantLighting()
+{
+    auto MakeBatch=[&](UMaterialInterface* Mat,int Floats)
+    {
+        auto* Batch=NewObject<UInstancedStaticMeshComponent>(this,NAME_None,RF_Transient|RF_DuplicateTransient);
+        Batch->SetStaticMesh(Quad);
+        Batch->SetMaterial(0,Mat);
+        Batch->SetNumCustomDataFloats(Floats);
+        Batch->SetCanEverAffectNavigation(false);
+        Batch->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+        Batch->SetCastShadow(false);
+        Batch->SetVisibleInRayTracing(false);
+        Batch->SetVisibility(false);
+        Batch->RegisterComponent();
+        return Batch;
+    };
+    if(!Ground) Ground=MakeBatch(GroundMaterial,1);
+    if(!Halos) Halos=MakeBatch(HaloMaterial,0);
+    Ground->ClearInstances();
+    Halos->ClearInstances();
+    TArray<UStaticMeshComponent*> Roads;
+    for(AActor* Actor:GetLevel()->Actors)
+        if(IsValid(Actor) && (Actor->ActorHasTag(TEXT("RoadSpawner.ExternalDeck")) || Actor->ActorHasTag(TEXT("RoadSpawner.Baked.v1"))))
+            if(auto* Deck=Cast<AStaticMeshActor>(Actor))
+                if(Deck->GetStaticMeshComponent()->GetCollisionEnabled()!=ECollisionEnabled::NoCollision)
+                    Roads.Add(Deck->GetStaticMeshComponent());
+    TArray<FTransform> Spots,Glints;
+    FCollisionQueryParams Params(SCENE_QUERY_STAT(StreetLightSurface),true);
+    int Hits=0;
+    for(int I=0;I<Heads.Num();++I)
+    {
+        FTransform T;
+        Poles->GetInstanceTransform(I,T,true);
+        double K=T.GetScale3D().X;
+        FVector In=T.GetUnitAxis(EAxis::X);
+        FVector P=T.GetLocation()+In*(365*K);
+        FVector Up=FVector::UpVector;
+        for(auto* Deck:Roads)
+        {
+            FHitResult Hit;
+            if(Deck->LineTraceComponent(Hit,P+FVector(0,0,200),P-FVector(0,0,200),Params))
+            {
+                P=Hit.ImpactPoint;
+                Up=Hit.ImpactNormal;
+                ++Hits;
+                break;
+            }
+        }
+        Spots.Emplace(FRotationMatrix::MakeFromZX(Up,In).ToQuat(),P+Up*5.,FVector(GroundLightWidth*K,GroundLightLength*K,1));
+        for(int J=0;J<3;++J)
+            Glints.Emplace(FRotator(J==0?0:90,J==2?90:0,0),Heads[I]+FVector(0,0,9*K),FVector(1.8*K));
+    }
+    Ground->SetCustomPrimitiveDataFloat(1,1.f+2.f*FMath::Clamp(GroundLightSoftness,0.f,1.f));
+    Ground->AddInstances(Spots,false,true,false);
+    Halos->AddInstances(Glints,false,true,false);
+    UE_LOG(LogTemp,Display,TEXT("RoadSpawner distant patches %d, road hits %d, glint quads %d"),Spots.Num(),Hits,Glints.Num());
 }
 
 void ARoadSpawnerManager::InitLighting()
@@ -48,6 +115,7 @@ void ARoadSpawnerManager::InitLighting()
         Aim.Add(FRotator(-77,T.Rotator().Yaw,0));
         Grid.FindOrAdd(Cell(P)).Add(Heads.Add(P));
     }
+    BuildDistantLighting();
     CheckTime=SortTime=0;
     ApplyNight(0);
 }
@@ -67,9 +135,18 @@ void ARoadSpawnerManager::ApplyNight(float Factor)
 {
     Night=Factor;
     Poles->SetCustomPrimitiveDataFloat(0,Night);
+    if(Ground && Halos)
+    {
+        const float Power=Night*LightIntensity/24.f;
+        Ground->SetCustomPrimitiveDataFloat(0,Power*DistantGroundStrength);
+        Halos->SetCustomPrimitiveDataFloat(0,Power*DistantHaloStrength);
+        Ground->SetVisibility(Power*DistantGroundStrength>0);
+        Halos->SetVisibility(Power*DistantHaloStrength>0);
+    }
     if (Night==0)
     {
         for (auto& Light:Lights) Light->SetVisibility(false);
+        if(Ground) for(int I:Assigned) if(I>=0) Ground->SetCustomDataValue(I,0,0,true);
         Assigned.Init(-1,Lights.Num());
         Weights.Init(0,Lights.Num());
     }
@@ -163,31 +240,54 @@ void ARoadSpawnerManager::UpdatePool(float Delta)
             Light->SetCastShadows(false);
             Light->SetIntensityUnits(ELightUnits::Lumens);
             Light->SetUseTemperature(true);
-            Light->SetInnerConeAngle(24);
-            Light->SetOuterConeAngle(52);
-            Light->SetAttenuationRadius(1550);
             Light->RegisterComponent();
             Lights.Add(Light);
             Weights.Add(0);
             Assigned.Add(-1);
+            Targets.Add(0);
         }
-        for(int& I:Assigned)
+        // Keep a retiring slot bound to its lamp until the complementary mask reaches full strength.
+        auto Target=[&](int Index)
         {
-            if (I<0) continue;
-            if(Wanted.RemoveSingle(I)==0) I=-1;
+            const double D=FVector::Distance(Eye,Heads[Index]);
+            return float(1.-FMath::SmoothStep(.7*Radius,Radius,D));
+        };
+        for(int J=0;J<Assigned.Num();++J)
+        {
+            int I=Assigned[J];
+            if(I>=0) Targets[J]=Wanted.RemoveSingle(I)?Target(I):0.f;
         }
         for(int J=0;J<Lights.Num() && Wanted.Num();++J)
         {
-            if(Assigned[J]>=0 || Weights[J]>0) continue;
+            if(Assigned[J]>=0) continue;
             Assigned[J]=Wanted.Pop();
+            Targets[J]=Target(Assigned[J]);
             Lights[J]->SetWorldLocationAndRotation(Heads[Assigned[J]],Aim[Assigned[J]]);
+            // Tall custom lamps still need to reach the pavement.
+            FTransform Pole;
+            Poles->GetInstanceTransform(Assigned[J],Pole,true);
+            // Apply to recycled lights as well, including repeated editor previews.
+            const float Outer=FMath::Clamp(OuterConeAngle,1.f,80.f);
+            Lights[J]->SetInnerConeAngle(FMath::Clamp(InnerConeAngle,0.f,Outer-.1f));
+            Lights[J]->SetOuterConeAngle(Outer);
+            Lights[J]->SetAttenuationRadius(FMath::Max(100.*AttenuationRadius,1150.*Pole.GetScale3D().X));
             Lights[J]->SetTemperature(LightTemperature);
         }
     }
+    bool Dirty=false;
     for(int I=0;I<Lights.Num();++I)
     {
-        Weights[I]=FMath::FInterpConstantTo(Weights[I],Assigned[I]<0?0.f:1.f,Delta,3.f);
+        if(Assigned[I]<0) continue;
+        const float Prev=Weights[I];
+        Weights[I]=FMath::FInterpConstantTo(Prev,Targets[I],Delta,2.f);
+        if(Weights[I]!=Prev)
+        {
+            Ground->SetCustomDataValue(Assigned[I],0,Weights[I],false);
+            Dirty=true;
+        }
         Lights[I]->SetIntensity(LightIntensity*Night*Weights[I]);
         Lights[I]->SetVisibility(Weights[I]>0);
+        if(Weights[I]==0 && Targets[I]==0) Assigned[I]=-1;
     }
+    if(Dirty) Ground->MarkRenderStateDirty();
 }

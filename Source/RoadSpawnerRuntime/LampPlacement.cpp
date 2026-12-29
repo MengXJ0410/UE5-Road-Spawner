@@ -92,7 +92,8 @@ void ARoadSpawnerManager::RebuildStreetLights()
         const auto& P=Route->Points;
         if(!O.bEnabled || P.Num()<2) continue;
         int N=Route->Lanes;
-        double Scale=O.Scale>0?O.Scale:(N==4?1.2:N==2?1.:.8);
+        const float DefaultScale=N==4?FourLaneLampScale:N==2?TwoLaneLampScale:SingleLaneLampScale;
+        const double Scale=O.Scale>0?O.Scale:DefaultScale;
         double Spacing=100.*FMath::Max(5.f,O.Spacing>0?O.Spacing:(N==4?FourLaneSpacing:N==2?TwoLaneSpacing:SingleLaneSpacing));
         TArray<double> Stations={0};
         for(int I=1;I<P.Num();++I) Stations.Add(Stations.Last()+FVector::Dist(P[I-1],P[I]));
