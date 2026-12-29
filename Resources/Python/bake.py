@@ -85,11 +85,18 @@ def dashes(path, cuts):
     return s.buffer(bars[~s.intersects(cuts,bars)],.067,cap_style=2)
 
 
-def bake(paths,samples):
+def bake(paths,samples,walks=None):
     road = s.union_all([l.buffer(b) for l,b in paths]).buffer(5.35).buffer(-5.35)
     travel = s.union_all([l.buffer(b-(.65 if b<4 else 1.3)) for l,b in paths]).buffer(6.65).buffer(-6.65)
     deck,height = grade(road,samples,paths)
     details,edges,gaps,entries,skipped = generate(paths,road,travel,s.Polygon())
+    if walks is not None:
+        for row in entries:
+            f = np.array(row['forward'])
+            normal = np.array([-f[1],f[0]])
+            for sign in (-1,1):
+                edge = np.array(row['center']) + sign*(row['half']+3)*normal
+                walks.append([*edge,row['run']/2+4])
     white = [travel.boundary.buffer(.075).difference(edges)]
     yellow = []
     for i,(line,width) in enumerate(paths):
@@ -124,5 +131,7 @@ def output(points):
 
 if __name__=='__main__':
     folder = Path(sys.argv[1])
-    for key,vertices in bake(*read_paths(folder/'paths.csv')).items():
+    walks = []
+    for key,vertices in bake(*read_paths(folder/'paths.csv'),walks=walks).items():
         output(vertices).tofile(folder/(key+'.bin'))
+    (np.asarray(walks,dtype='<f4')*100).tofile(folder/'walks.bin')

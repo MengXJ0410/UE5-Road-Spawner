@@ -112,13 +112,20 @@ static void Bake(UWorld* World)
     ULevel* Level = World->GetCurrentLevel();
     TArray<AActor*> Old;
     FVector Origin = FVector::ZeroVector;
+    TArray<FLampRoute> Routes;
+    ARoadSpawnerManager* Manager=nullptr;
     FString CSV;
     for (AActor* Actor : Level->Actors)
     {
         if (!IsValid(Actor)) continue;
         if (Actor->IsA<AStaticMeshActor>() && Actor->ActorHasTag(OutputTag)) Old.Add(Actor);
+        if (auto* Existing=Cast<ARoadSpawnerManager>(Actor)) Manager=Existing;
         auto* Guide = Cast<ARoadSpawnerPath>(Actor);
         if (!Guide) continue;
+        auto& Route=Routes.AddDefaulted_GetRef();
+        Route.RoadName=Guide->GetActorLabel();
+        Route.Lanes=int32(Guide->Lanes);
+        Route.Options=Guide->StreetLights;
         auto* S = Guide->Path.Get();
         double Length = S->GetSplineLength();
         if (!FMath::IsFinite(Length) || Length<500 || Length>5000000)
@@ -130,6 +137,7 @@ static void Bake(UWorld* World)
         {
             const double Station = I==Steps && S->IsClosedLoop() ? 0. : Length*I/Steps;
             FVector P = (S->GetLocationAtDistanceAlongSpline(Station,ESplineCoordinateSpace::World)-Origin)*.01;
+            Route.Points.Add(Origin+P*100.);
             CSV+=FString::Printf(TEXT("%.5f,%.5f,%.5f\n"),P.X,P.Y,P.Z);
         }
     }
@@ -164,6 +172,17 @@ static void Bake(UWorld* World)
         FMemory::Memcpy(Parts[I].GetData(),Data.GetData(),Data.Num());
         for (auto& P : Parts[I]) if (P.ContainsNaN()) return Error(TEXT("Invalid mesh vertex."));
     }
+    TArray<uint8> WalkData;
+    if (!FFileHelper::LoadFileToArray(WalkData,*(Dir/TEXT("walks.bin"))) || WalkData.Num()%(2*sizeof(FVector3f)))
+        return Error(TEXT("Missing crosswalk clearances."));
+    TArray<FVector> Walks;
+    for (int I=0;I<WalkData.Num();I+=sizeof(FVector3f))
+    {
+        FVector3f V;
+        FMemory::Memcpy(&V,WalkData.GetData()+I,sizeof(V));
+        if (V.ContainsNaN() || V.Z<=0) return Error(TEXT("Invalid crosswalk clearance."));
+        Walks.Emplace(Origin.X+V.X,Origin.Y+V.Y,V.Z);
+    }
     FScopedTransaction Undo(FText::FromString(TEXT("Bake Road Spawner network")));
     Level->Modify();
     TArray<AActor*> Added;
@@ -189,6 +208,19 @@ static void Bake(UWorld* World)
         C->SetCollisionProfileName(I==0 ? TEXT("BlockAll") : TEXT("NoCollision"));
     }
     for (auto* A:Old) World->EditorDestroyActor(A,true);
+    if (!Manager)
+    {
+        FActorSpawnParameters Spawn;
+        Spawn.OverrideLevel=Level;
+        Manager=World->SpawnActor<ARoadSpawnerManager>(Spawn);
+    }
+    if (Manager)
+    {
+        Manager->Modify();
+        Manager->BakedWalks=MoveTemp(Walks);
+        Manager->BakedRoutes=MoveTemp(Routes);
+        Manager->RebuildStreetLights();
+    }
     World->MarkPackageDirty();
     GEditor->RedrawLevelEditingViewports();
     UE_LOG(LogTemp,Display,TEXT("[RoadSpawner] Baked %d mesh actors."),Added.Num());

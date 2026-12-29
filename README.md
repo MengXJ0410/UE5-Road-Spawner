@@ -1,10 +1,12 @@
 # UE5道路生成器
 
-**Road Spawner · 0.1.0 Beta** | UE 5.8 Editor · Windows x64 · MIT
+**Road Spawner · 0.2.0 Beta** | UE 5.8 Editor · Windows x64 · MIT
 
 用 UE 原生样条画路，自动生成平交路口、圆角边坡、斑马线和导向标线。烘焙结果是普通 Static Mesh Actor，可直接在关卡中检查和更换材质。无需 Blender。生成时需要外部 Python。
 
 ![在空白 UE 5.8 工程用两条样条生成的斜交路口](Docs/intersection.jpg)
+
+[自动路灯使用指南](Docs/StreetLights.md) · 调整街段间距、斑马线退距、亮灯阈值与性能预算。
 
 ## 安装
 

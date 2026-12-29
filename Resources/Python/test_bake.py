@@ -29,3 +29,19 @@ class NetworkTests(unittest.TestCase):
             path.write_text('2\n0,0,0\n10,10,0\n10,0,0\n0,10,0\n')
             with self.assertRaises(ValueError):
                 read_paths(path)
+
+    def test_walk_exclusions_follow_rotated_crossings(self):
+        a = np.linspace(-90,90,121)
+        x = np.c_[a,a*.25]
+        y = np.c_[a*.1,a]
+        samples = np.c_[np.vstack((x,y)),np.zeros(len(a)*2)]
+        clear = []
+        bake([(s.LineString(x),8.7),(s.LineString(y),5.)],samples,walks=clear)
+        pairs = np.array(clear).reshape(-1,2,3)
+        self.assertEqual(len(pairs),4)
+        for left,right in pairs:
+            span = left[:2]-right[:2]
+            self.assertGreater(left[2],4.)
+            self.assertEqual(left[2],right[2])
+            self.assertAlmostEqual(np.dot(span,left[:2]+right[:2]),0.,places=4)
+            self.assertIn(round(np.linalg.norm(span),1),[16.,23.4])

@@ -1,6 +1,7 @@
 #pragma once
 #include "CoreMinimal.h"
 #include "GameFramework/Actor.h"
+#include "RoadSpawnerManager.h"
 #include "RoadSpawnerPath.generated.h"
 
 UENUM(BlueprintType)
@@ -25,6 +26,8 @@ public:
     UPROPERTY(EditAnywhere, Category="Road")
     ERoadWidth Lanes = ERoadWidth::Two;
 
+    UPROPERTY(EditAnywhere, Category="Street Lights")
+    FLampOptions StreetLights;
     UFUNCTION(CallInEditor, BlueprintCallable, Category="Road")
     void BakeCurrentLevel();
 };
