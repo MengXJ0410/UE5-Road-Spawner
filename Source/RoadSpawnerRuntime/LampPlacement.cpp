@@ -25,6 +25,53 @@ static bool NearRoad(const FVector& P,const FLampRoute& Route,double Extra)
     }
     return false;
 }
+
+struct FRoadPlacementContext
+{
+    TArray<UStaticMeshComponent*> Decks;
+    TArray<const FLampRoute*> Routes;
+    UWorld* World;
+    ARoadSpawnerManager* Manager;
+    explicit FRoadPlacementContext(ARoadSpawnerManager* Owner):World(Owner->GetWorld()),Manager(Owner)
+    {
+        for(AActor* Actor:Owner->GetLevel()->Actors)
+            if(auto* MeshActor=Cast<AStaticMeshActor>(Actor))
+                if(IsValid(Actor) && (Actor->ActorHasTag(TEXT("RoadSpawner.Baked.v1")) || Actor->ActorHasTag(TEXT("RoadSpawner.ExternalDeck"))) &&
+                    MeshActor->GetStaticMeshComponent()->GetCollisionEnabled()!=ECollisionEnabled::NoCollision)
+                    Decks.Add(MeshActor->GetStaticMeshComponent());
+        if(Decks.IsEmpty()) { UE_LOG(LogTemp,Warning,TEXT("RoadSpawner: no road deck found")); return; }
+
+        TArray<UStaticMesh*> Meshes;
+        for(auto* Deck:Decks) Meshes.Add(Deck->GetStaticMesh());
+        FStaticMeshCompilingManager::Get().FinishCompilation(Meshes);
+        if(auto* Scene=World->GetPhysicsScene()) Scene->ProcessDeferredCreatePhysicsState();
+        for(auto& R:Manager->ImportedRoutes) Routes.Add(&R);
+        for(auto& R:Manager->BakedRoutes) Routes.Add(&R);
+    }
+    bool HitRoad(FVector P,FHitResult& Hit) const
+    {
+        FCollisionQueryParams Q(SCENE_QUERY_STAT(LampBase),true);
+        for(auto* Deck:Decks)
+            if(Deck->IsPhysicsStateCreated() && Deck->LineTraceComponent(Hit,P+FVector(0,0,100000),P-FVector(0,0,100000),Q)) return true;
+        Q.AddIgnoredActor(Manager);
+        if(World->LineTraceSingleByChannel(Hit,P+FVector(0,0,100000),P-FVector(0,0,100000),ECC_Visibility,Q))
+            return Decks.Contains(Cast<UStaticMeshComponent>(Hit.GetComponent()));
+        return false;
+    }
+
+    static bool BlocksWalk(FVector Base,const TArray<FVector>& Points)
+    {
+        Base.Z=0;
+        for(int J=1;J<Points.Num();J+=2)
+        {
+            FVector A=Points[J-1], B=Points[J];
+            const double Radius=A.Z;
+            A.Z=B.Z=0;
+            if (FMath::PointDistToSegmentSquared(Base,A,B)<Radius*Radius) return true;
+        }
+        return false;
+    }
+};
 #endif
 
 void ARoadSpawnerManager::ClearStreetLights()
@@ -47,44 +94,11 @@ void ARoadSpawnerManager::RebuildStreetLights()
     if(World->WorldType!=EWorldType::Editor || GEditor->PlayWorld) return;
     if(!bEnableStreetLights) { ClearStreetLights(); return; }
     if(!StreetLightMesh) return;
-    TArray<UStaticMeshComponent*> Decks;
-    for(AActor* Actor:GetLevel()->Actors)
-        if(auto* MeshActor=Cast<AStaticMeshActor>(Actor))
-            if(IsValid(Actor) && (Actor->ActorHasTag(TEXT("RoadSpawner.Baked.v1")) || Actor->ActorHasTag(TEXT("RoadSpawner.ExternalDeck"))) &&
-                MeshActor->GetStaticMeshComponent()->GetCollisionEnabled()!=ECollisionEnabled::NoCollision)
-                Decks.Add(MeshActor->GetStaticMeshComponent());
-    if(Decks.IsEmpty()) { UE_LOG(LogTemp,Warning,TEXT("RoadSpawner: no road deck found")); return; }
-
-    TArray<UStaticMesh*> Meshes;
-    for(auto* Deck:Decks) Meshes.Add(Deck->GetStaticMesh());
-    FStaticMeshCompilingManager::Get().FinishCompilation(Meshes);
-    if(auto* Scene=World->GetPhysicsScene()) Scene->ProcessDeferredCreatePhysicsState();
-    auto HitRoad=[&](FVector P,FHitResult& Hit)
-    {
-        FCollisionQueryParams Q(SCENE_QUERY_STAT(LampBase),true);
-        for(auto* Deck:Decks)
-            if(Deck->IsPhysicsStateCreated() && Deck->LineTraceComponent(Hit,P+FVector(0,0,100000),P-FVector(0,0,100000),Q)) return true;
-        Q.AddIgnoredActor(this);
-        if(World->LineTraceSingleByChannel(Hit,P+FVector(0,0,100000),P-FVector(0,0,100000),ECC_Visibility,Q))
-            return Decks.Contains(Cast<UStaticMeshComponent>(Hit.GetComponent()));
-        return false;
-    };
-    TArray<const FLampRoute*> Routes;
-    for(auto& R:ImportedRoutes) Routes.Add(&R);
-    for(auto& R:BakedRoutes) Routes.Add(&R);
+    FRoadPlacementContext Context(this);
+    auto& Decks=Context.Decks;
+    auto& Routes=Context.Routes;
+    if(Decks.IsEmpty()) return;
     TArray<FTransform> Bases;
-    auto BlocksWalk=[](FVector Base,const TArray<FVector>& Points)
-    {
-        Base.Z=0;
-        for(int J=1;J<Points.Num();J+=2)
-        {
-            FVector A=Points[J-1], B=Points[J];
-            const double Radius=A.Z;
-            A.Z=B.Z=0;
-            if (FMath::PointDistToSegmentSquared(Base,A,B)<Radius*Radius) return true;
-        }
-        return false;
-    };
     int Skipped=0,Centers=0,Feet=0;
     for(const auto* Route:Routes)
     {
@@ -178,15 +192,15 @@ void ARoadSpawnerManager::RebuildStreetLights()
                 ++Skipped;
                 FVector Out=Right*((Side || (N==1 && O.bFlipSingleSide))?-1.:1.);
                 FVector Base=Center+Out*(HalfWidth(N)+100.*RoadEdgeOffset);
-                if(BlocksWalk(Base,ImportedWalks) || BlocksWalk(Base,BakedWalks)) continue;
+                if(Context.BlocksWalk(Base,ImportedWalks) || Context.BlocksWalk(Base,BakedWalks)) continue;
                 if(Routes.ContainsByPredicate([&](const FLampRoute* Other){
                     return Other!=Route && (NearRoad(Base,*Other,JunctionClearance*100.) || NearRoad(Center,*Other,JunctionClearance*100.));
                 })) continue;
                 if(Bases.ContainsByPredicate([&](const FTransform& T){return FVector::DistSquared2D(Base,T.GetLocation())<FMath::Square(480.);})) continue;
                 FHitResult Road,Foot;
-                if(!HitRoad(Center,Road)) continue;
+                if(!Context.HitRoad(Center,Road)) continue;
                 ++Centers;
-                if(!HitRoad(Base,Foot) || FMath::Abs(Foot.ImpactPoint.Z-Road.ImpactPoint.Z)>65)
+                if(!Context.HitRoad(Base,Foot) || FMath::Abs(Foot.ImpactPoint.Z-Road.ImpactPoint.Z)>65)
                 {
                     continue;
                 }
@@ -214,6 +228,166 @@ void ARoadSpawnerManager::RebuildStreetLights()
     Poles->SetForcedLodModel(bEnableDistanceLOD?0:1);
     Poles->AddInstances(Bases,false,true,false);
     UE_LOG(LogTemp,Display,TEXT("LAMP placed=%d skipped=%d routes=%d"),Bases.Num(),Skipped,Routes.Num());
+    GEditor->RedrawLevelEditingViewports();
+#endif
+}
+
+void ARoadSpawnerManager::RebuildGuardrails()
+{
+#if WITH_EDITOR
+    if(GetWorld()->WorldType!=EWorldType::Editor || GEditor->PlayWorld) return;
+    TArray<FTransform> Posts[2], Beams[2], Terminals;
+    int Misses=0;
+    if(bEnableGuardrails)
+    {
+        const FRoadPlacementContext Context(this);
+        if(Context.Decks.IsEmpty()) return;
+        for(const FLampRoute* Route:Context.Routes)
+        {
+            const int Lanes=Route->Lanes;
+            if(Lanes!=2 && Lanes!=4) continue;
+            const int Type=Lanes==4?1:0;
+            EGuardrailSide Side=Route->GuardrailSide;
+            if(Side==EGuardrailSide::Inherit) Side=Type?FourLaneGuardrails:TwoLaneGuardrails;
+            if(Side==EGuardrailSide::Off) continue;
+
+            TArray<FVector> Line;
+            for(FVector P:Route->Points)
+                if(Line.IsEmpty() || FVector::DistSquared2D(P,Line.Last())>1.) Line.Add(P);
+            if(Line.Num()<2) continue;
+            const bool Closed=Line.Num()>3 && Line[0].Equals(Line.Last(),1.);
+            if(Closed) Line.Pop();
+            const int Count=Line.Num();
+            const double Inset=FMath::Clamp(Type?FourLaneGuardrailInset:TwoLaneGuardrailInset,-150.f,250.f);
+            const double Offset=HalfWidth(Lanes)-Inset;
+            for(int Sign:{-1,1})
+            {
+                if((Side==EGuardrailSide::Left && Sign>0) || (Side==EGuardrailSide::Right && Sign<0)) continue;
+
+                // Measure each shoulder separately so the inside of a bend doesn't bunch up.
+                TArray<FVector> Edge;
+                TArray<double> Dist;
+                auto Append=[&](FVector P)
+                {
+                    const double D=Edge.IsEmpty()?0.:FVector::Dist2D(P,Edge.Last());
+                    if(!Edge.IsEmpty() && D<1.) return;
+                    Dist.Add(Edge.IsEmpty()?0.:Dist.Last()+D);
+                    Edge.Add(P);
+                };
+                for(int I=0;I<Count;++I)
+                {
+                    FVector A=(Line[I]-Line[(I+Count-1)%Count]).GetSafeNormal2D();
+                    FVector B=(Line[(I+1)%Count]-Line[I]).GetSafeNormal2D();
+                    if(!Closed && I==0) A=B;
+                    if(!Closed && I==Count-1) B=A;
+                    const FVector Axis=(A+B).GetSafeNormal2D();
+                    Append(Line[I]+FVector(-Axis.Y,Axis.X,0)*(Sign*Offset/FMath::Max(.95,Axis|B)));
+                }
+                if(Closed) Append(Edge[0]);
+                if(Edge.Num()<2 || Dist.Last()<400. || Dist.Last()>6000000.) continue;
+                const int Spans=FMath::RoundToInt32(Dist.Last()/200.);
+                TArray<FVector> Feet;
+                TArray<bool> Valid;
+                int Segment=1;
+                for(int I=0;I<=Spans;++I)
+                {
+                    const double S=I*Dist.Last()/Spans;
+                    while(Segment<Edge.Num()-1 && S>Dist[Segment]) ++Segment;
+                    const double T=(S-Dist[Segment-1])/(Dist[Segment]-Dist[Segment-1]);
+                    FVector P=FMath::Lerp(Edge[Segment-1],Edge[Segment],T);
+                    bool Ok=(Closed || (S>=150 && Dist.Last()-S>=150))
+                        && !Context.BlocksWalk(P,ImportedWalks) && !Context.BlocksWalk(P,BakedWalks)
+                        && !Context.Routes.ContainsByPredicate([&](const FLampRoute* Other)
+                        { return Other!=Route && NearRoad(P,*Other,675.); });
+                    if(Ok)
+                    {
+                        FHitResult Hit;
+                        // Outside the asphalt, sample the same shoulder without moving the post.
+                        const FVector Along=(Edge[Segment]-Edge[Segment-1]).GetSafeNormal2D();
+                        const FVector Inward=FVector(Along.Y,-Along.X,0)*Sign;
+                        const FVector Support=P+Inward*FMath::Max(0.,15.-Inset);
+                        Ok=Context.HitRoad(Support,Hit) && Hit.ImpactNormal.Z>.86;
+                        // Retry beside a triangle seam, never across an unsupported opening.
+                        if(!Ok)
+                        {
+                            for(double Shift:{-2.,2.})
+                            {
+                                const FVector Probe=Support+Shift*Along;
+                                if(!Context.HitRoad(Probe,Hit) || Hit.ImpactNormal.Z<=.86) continue;
+                                P+=Shift*Along;
+                                Ok=true;
+                                break;
+                            }
+                        }
+                        if(Ok) P.Z=Hit.ImpactPoint.Z;
+                        else ++Misses;
+                    }
+                    Feet.Add(P);
+                    Valid.Add(Ok);
+                }
+                TArray<uint8> Degree;
+                Degree.Init(0,Spans+1);
+                for(int I=0;I<Spans;++I)
+                {
+                    if(!Valid[I] || !Valid[I+1]) continue;
+                    FVector A=Feet[I],B=Feet[I+1];
+                    // FBX +Y is the traffic face. Reverse the right-hand beam without mirroring it.
+                    if(Sign>0) Swap(A,B);
+                    const FVector D=B-A;
+                    if(D.Size2D()<120 || FMath::Abs(D.Z)>60) continue;
+                    const FQuat Rotation=D.Rotation().Quaternion();
+                    // Rotate around the centre of the rail, keeping each post plumb on grades.
+                    const FVector Pivot(0,0,Type?59.5:52.5);
+                    const FVector Origin=A+Pivot-Rotation.RotateVector(Pivot)+Rotation.GetRightVector()*(Type?6.:0.);
+                    Beams[Type].Emplace(Rotation,Origin,FVector(D.Size()/200.,1,1));
+                    ++Degree[I];
+                    ++Degree[I+1];
+                }
+                if(Closed) Degree[0]+=Degree[Spans];
+                for(int I=0;I<Feet.Num()-int(Closed);++I)
+                {
+                    if(!Degree[I]) continue;
+                    Posts[Type].Emplace(Feet[I]);
+                    if(Type && Degree[I]==1)
+                    {
+                        const int Prev=I==0?(Closed?Spans-1:0):I-1;
+                        const int Next=FMath::Min(Spans,I+1);
+                        const FVector Axis=(Feet[Next]-Feet[Prev]).GetSafeNormal2D()*(-Sign);
+                        Terminals.Emplace(Axis.Rotation(),Feet[I]);
+                    }
+                }
+            }
+        }
+        if(Misses && Beams[0].IsEmpty() && Beams[1].IsEmpty())
+        {
+            UE_LOG(LogTemp,Warning,TEXT("No guardrail supports found. Keeping previous output."));
+            return;
+        }
+    }
+    UStaticMesh* RailMesh=bTwoLaneFourthRail?FourRails.Get():ThreeRails.Get();
+    UStaticMesh* PostMesh=bTwoLaneFourthRail?FourPost.Get():ThreePost.Get();
+    if(!Beams[0].IsEmpty() && (!RailMesh || !PostMesh))
+    {
+        UE_LOG(LogTemp,Error,TEXT("Missing tube guardrail meshes. Keeping previous output."));
+        return;
+    }
+    FScopedTransaction Undo(FText::FromString(TEXT("Rebuild guardrails")));
+    Modify();
+    auto Replace=[](UHierarchicalInstancedStaticMeshComponent* Batch,const TArray<FTransform>& Data,UStaticMesh* Mesh=nullptr)
+    {
+        Batch->Modify();
+        Batch->ClearInstances();
+        if(Mesh) Batch->SetStaticMesh(Mesh);
+        if(!Data.IsEmpty()) Batch->AddInstances(Data,false,true,false);
+    };
+    Replace(TubePosts,Posts[0],PostMesh);
+    Replace(TubeRails,Beams[0],RailMesh);
+    Replace(WavePosts,Posts[1]);
+    Replace(WaveRails,Beams[1]);
+    Replace(WaveTerminals,Terminals);
+    MarkPackageDirty();
+    UE_LOG(LogTemp,Display,TEXT("GUARDRAILS tube=%d wave=%d posts=%d misses=%d"),
+        Beams[0].Num(),Beams[1].Num(),Posts[0].Num()+Posts[1].Num(),Misses);
     GEditor->RedrawLevelEditingViewports();
 #endif
 }

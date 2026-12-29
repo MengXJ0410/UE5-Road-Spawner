@@ -22,6 +22,16 @@ static FIntPoint Cell(FVector P)
     return {FMath::FloorToInt32(P.X/10000), FMath::FloorToInt32(P.Y/10000)};
 }
 
+void ARoadSpawnerManager::PostLoad()
+{
+    Super::PostLoad();
+    if(GuardrailInset_DEPRECATED>=0.f)
+    {
+        TwoLaneGuardrailInset=FourLaneGuardrailInset=FMath::Clamp(GuardrailInset_DEPRECATED*100.f,-150.f,250.f);
+        GuardrailInset_DEPRECATED=-1.f;
+    }
+}
+
 ARoadSpawnerManager::ARoadSpawnerManager()
 {
     PrimaryActorTick.bCanEverTick=true;
@@ -34,6 +44,34 @@ ARoadSpawnerManager::ARoadSpawnerManager()
     Poles->SetCanEverAffectNavigation(false);
     static ConstructorHelpers::FObjectFinder<UStaticMesh> Lamp(TEXT("/RoadSpawner/SM_StreetLight_B"));
     StreetLightMesh=Lamp.Object;
+    auto RailBatch=[this](FName Name,UStaticMesh* Mesh,bool Blocking)
+    {
+        auto* Batch=CreateDefaultSubobject<UHierarchicalInstancedStaticMeshComponent>(Name);
+        Batch->SetupAttachment(RootComponent);
+        Batch->SetMobility(EComponentMobility::Static);
+        Batch->SetStaticMesh(Mesh);
+        Batch->SetCanEverAffectNavigation(false);
+        Batch->SetCollisionProfileName(Blocking?TEXT("BlockAll"):TEXT("NoCollision"));
+        return Batch;
+    };
+    static ConstructorHelpers::FObjectFinder<UStaticMesh> Tube(TEXT("/RoadSpawner/SM_RailTube"));
+    static ConstructorHelpers::FObjectFinder<UStaticMesh> Wave(TEXT("/RoadSpawner/SM_RailWave"));
+    static ConstructorHelpers::FObjectFinder<UStaticMesh> TubePost(TEXT("/RoadSpawner/SM_TubePost"));
+    static ConstructorHelpers::FObjectFinder<UStaticMesh> WavePost(TEXT("/RoadSpawner/SM_WavePost"));
+    static ConstructorHelpers::FObjectFinder<UStaticMesh> Terminal(TEXT("/RoadSpawner/SM_WaveTerminal"));
+#if WITH_EDITORONLY_DATA
+    static ConstructorHelpers::FObjectFinder<UStaticMesh> TallTube(TEXT("/RoadSpawner/SM_RailTubeFour"));
+    static ConstructorHelpers::FObjectFinder<UStaticMesh> TallPost(TEXT("/RoadSpawner/SM_TubePostFour"));
+    ThreeRails=Tube.Object;
+    ThreePost=TubePost.Object;
+    FourRails=TallTube.Object;
+    FourPost=TallPost.Object;
+#endif
+    WaveTerminals=RailBatch(TEXT("WaveTerminals"),Terminal.Object,false);
+    TubeRails=RailBatch(TEXT("TubeRails"),Tube.Object,true);
+    WaveRails=RailBatch(TEXT("WaveRails"),Wave.Object,true);
+    TubePosts=RailBatch(TEXT("TubePosts"),TubePost.Object,false);
+    WavePosts=RailBatch(TEXT("WavePosts"),WavePost.Object,false);
     static ConstructorHelpers::FObjectFinder<UStaticMesh> Plane(TEXT("/Engine/BasicShapes/Plane"));
     static ConstructorHelpers::FObjectFinder<UMaterialInterface> Patch(TEXT("/RoadSpawner/M_RoadFalloff"));
     static ConstructorHelpers::FObjectFinder<UMaterialInterface> Halo(TEXT("/RoadSpawner/M_LampDistant"));

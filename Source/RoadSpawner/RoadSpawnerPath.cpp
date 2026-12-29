@@ -126,6 +126,7 @@ static void Bake(UWorld* World)
         Route.RoadName=Guide->GetActorLabel();
         Route.Lanes=int32(Guide->Lanes);
         Route.Options=Guide->StreetLights;
+        Route.GuardrailSide=Guide->GuardrailSide;
         auto* S = Guide->Path.Get();
         double Length = S->GetSplineLength();
         if (!FMath::IsFinite(Length) || Length<500 || Length>5000000)
@@ -220,6 +221,7 @@ static void Bake(UWorld* World)
         Manager->BakedWalks=MoveTemp(Walks);
         Manager->BakedRoutes=MoveTemp(Routes);
         Manager->RebuildStreetLights();
+        Manager->RebuildGuardrails();
     }
     World->MarkPackageDirty();
     GEditor->RedrawLevelEditingViewports();

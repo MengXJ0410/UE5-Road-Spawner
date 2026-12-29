@@ -6,6 +6,16 @@
 class UHierarchicalInstancedStaticMeshComponent;
 class USpotLightComponent;
 
+UENUM(BlueprintType)
+enum class EGuardrailSide : uint8
+{
+    Inherit UMETA(DisplayName="跟随全局"),
+    Both UMETA(DisplayName="双侧"),
+    Left UMETA(DisplayName="仅左侧"),
+    Right UMETA(DisplayName="仅右侧"),
+    Off UMETA(DisplayName="关闭")
+};
+
 USTRUCT(BlueprintType)
 struct ROADSPAWNERRUNTIME_API FLampOptions
 {
@@ -20,18 +30,44 @@ USTRUCT(BlueprintType)
 struct ROADSPAWNERRUNTIME_API FLampRoute
 {
     GENERATED_BODY()
+    UPROPERTY(EditAnywhere,Category="Guardrails",meta=(ToolTip="按道路绘制方向选择左右侧。单车道不生成护栏。"))
+    EGuardrailSide GuardrailSide=EGuardrailSide::Inherit;
     UPROPERTY(EditAnywhere, Category="Road", meta=(ToolTip="道路名称。重新导入时按名称匹配已有设置，改名可能导致设置丢失。")) FString RoadName;
     UPROPERTY(EditAnywhere, Category="Road", meta=(ToolTip="车道数。支持 1、2、4，决定布灯侧别、默认间距和模型大小。")) int32 Lanes = 2;
     UPROPERTY(EditAnywhere, Category="Road", meta=(ToolTip="展开可单独设置这条路的布灯开关、间距、大小和单车道布灯侧。")) FLampOptions Options;
-    UPROPERTY(EditAnywhere,AdvancedDisplay,Category="Road", meta=(ToolTip="道路中心线的世界坐标点（厘米）。点的顺序决定道路方向，建议通过道路规划工具修改。")) TArray<FVector> Points;
+    UPROPERTY(BlueprintReadWrite,Category="Road", meta=(ToolTip="道路中心线的世界坐标点（厘米）。点的顺序决定道路方向，建议通过道路规划工具修改。")) TArray<FVector> Points;
 };
 
-UCLASS()
+UCLASS(HideCategories=(RoadImportData))
 class ROADSPAWNERRUNTIME_API ARoadSpawnerManager : public AActor
 {
     GENERATED_BODY()
 public:
     ARoadSpawnerManager();
+
+    UPROPERTY(EditAnywhere,Category="Guardrails",meta=(ToolTip="总开关。修改后点击 Rebuild Guardrails，关闭时只清理自动护栏。"))
+    bool bEnableGuardrails=true;
+    UPROPERTY(EditAnywhere,Category="Guardrails",meta=(ToolTip="双车道默认使用三横杆护栏。左右以道路绘制方向为准，跟随全局等同双侧。"))
+    EGuardrailSide TwoLaneGuardrails=EGuardrailSide::Both;
+    UPROPERTY(EditAnywhere,Category="Guardrails",meta=(ToolTip="双车道加装第四根横杆，并加高立柱和碰撞。修改后点击 Rebuild Guardrails。"))
+    bool bTwoLaneFourthRail=false;
+    UPROPERTY(EditAnywhere,Category="Guardrails",meta=(ToolTip="四车道默认使用双波梁护栏。左右以道路绘制方向为准，跟随全局等同双侧。"))
+    EGuardrailSide FourLaneGuardrails=EGuardrailSide::Both;
+    UPROPERTY(EditAnywhere,Category="Guardrails",meta=(ClampMin="-150",ClampMax="250",UIMin="-150",UIMax="250",ForceUnits="cm",ToolTip="双车道护栏立柱中心相对铺装外缘的偏移（厘米）。负数向外，正数向内。修改后点击 Rebuild Guardrails。"))
+    float TwoLaneGuardrailInset=20.f;
+    UPROPERTY(EditAnywhere,Category="Guardrails",meta=(ClampMin="-150",ClampMax="250",UIMin="-150",UIMax="250",ForceUnits="cm",ToolTip="四车道护栏立柱中心相对铺装外缘的偏移（厘米）。负数向外，正数向内。修改后点击 Rebuild Guardrails。"))
+    float FourLaneGuardrailInset=20.f;
+    // Legacy shared inset in metres. Only read when loading older maps.
+    UPROPERTY() float GuardrailInset_DEPRECATED=-1.f;
+    virtual void PostLoad() override;
+    UFUNCTION(CallInEditor,BlueprintCallable,Category="Guardrails",meta=(ToolTip="仅重新生成护栏，保留路面、标线和路灯。"))
+    void RebuildGuardrails();
+    UPROPERTY(BlueprintReadOnly,Category="Guardrails") TObjectPtr<UHierarchicalInstancedStaticMeshComponent> TubePosts;
+    UPROPERTY(BlueprintReadOnly,Category="Guardrails") TObjectPtr<UHierarchicalInstancedStaticMeshComponent> TubeRails;
+    UPROPERTY(BlueprintReadOnly,Category="Guardrails") TObjectPtr<UHierarchicalInstancedStaticMeshComponent> WavePosts;
+    UPROPERTY(BlueprintReadOnly,Category="Guardrails") TObjectPtr<UHierarchicalInstancedStaticMeshComponent> WaveRails;
+    UPROPERTY(BlueprintReadOnly,Category="Guardrails") TObjectPtr<UHierarchicalInstancedStaticMeshComponent> WaveTerminals;
+
     UPROPERTY(EditAnywhere, Category="Street Lights", meta=(ToolTip="全局布灯开关。取消勾选后点击 Rebuild Street Lights 清除自动路灯，并停止后续自动布灯。")) bool bEnableStreetLights = true;
     UPROPERTY(EditAnywhere, Category="Street Lights", meta=(ToolTip="全部道路共用的路灯模型。更换后点击 Rebuild Street Lights，检查灯头与光源是否对齐。")) TObjectPtr<UStaticMesh> StreetLightMesh;
     UPROPERTY(EditAnywhere, Category="Placement",meta=(ClampMin="5",Units="m",ToolTip="单车道同侧路灯的目标间距（米）。数值越小，路灯越密。修改后需重建路灯。")) float SingleLaneSpacing=24;
@@ -68,14 +104,18 @@ public:
     UPROPERTY(EditAnywhere, Category="Performance", meta=(ToolTip="开启后远处灯杆自动简化模型。关闭后始终使用最高细节，可能增加渲染开销。修改后需重建路灯。")) bool bEnableDistanceLOD=true;
     UPROPERTY(EditAnywhere, Category="Lighting",meta=(ClampMin="0",ToolTip="模拟路面光斑的亮度。过亮时调低可让标线更清晰，填 0 关闭模拟光斑。")) float DistantGroundStrength=.008f;
     UPROPERTY(EditAnywhere, Category="Lighting",meta=(ClampMin="0",ToolTip="远处灯头周围的光晕强度。调高可让远景灯光更醒目，填 0 关闭光晕。")) float DistantHaloStrength=.15f;
-    UPROPERTY(VisibleAnywhere, Category="Output", meta=(ToolTip="自动生成的灯杆实例集合。重建路灯会替换其中的实例。")) TObjectPtr<UHierarchicalInstancedStaticMeshComponent> Poles;
+    UPROPERTY(BlueprintReadOnly, Category="Output", meta=(ToolTip="自动生成的灯杆实例集合。重建路灯会替换其中的实例。")) TObjectPtr<UHierarchicalInstancedStaticMeshComponent> Poles;
 
 #if WITH_EDITORONLY_DATA
     UPROPERTY(EditAnywhere,Category="Placement",meta=(TitleProperty="RoadName",ToolTip="按路名展开 Options 可单独调整已导入道路的路灯。修改后点击 Rebuild Street Lights。")) TArray<FLampRoute> ImportedRoutes;
     UPROPERTY() TArray<FLampRoute> BakedRoutes;
+    UPROPERTY() TObjectPtr<UStaticMesh> ThreeRails;
+    UPROPERTY() TObjectPtr<UStaticMesh> ThreePost;
+    UPROPERTY() TObjectPtr<UStaticMesh> FourRails;
+    UPROPERTY() TObjectPtr<UStaticMesh> FourPost;
     // Endpoint pairs in XY centimetres. Z stores the exclusion radius.
     UPROPERTY() TArray<FVector> BakedWalks;
-    UPROPERTY(EditAnywhere,AdvancedDisplay,Category="Placement", meta=(ToolTip="自动导入的过街避让数据。每两个点为一组，Z 存放避让半径，建议通过道路规划工具更新。")) TArray<FVector> ImportedWalks;
+    UPROPERTY(EditAnywhere,Category="RoadImportData", meta=(ToolTip="自动导入的过街避让数据。每两个点为一组，Z 存放避让半径，建议通过道路规划工具更新。")) TArray<FVector> ImportedWalks;
 #endif
     UFUNCTION(BlueprintCallable,Category="Lighting", meta=(ToolTip="设置环境亮度，供昼夜或天气系统调用。传入负数可恢复场景自动检测。")) void SetAmbientBrightness(float Value);
     UFUNCTION(BlueprintPure,Category="Lighting", meta=(ToolTip="获取当前亮灯比例。0 表示全灭，1 表示全亮。")) float GetNightFactor() const { return Night; }

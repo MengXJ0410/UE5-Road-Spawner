@@ -105,3 +105,62 @@ for inner,outer,radius,width,length,softness in [(20.,48.,20.,9.,17.,.3),(35.,65
         assert abs(mask.x-width*k)<.001 and abs(mask.y-length*k)<.001
     manager.preview_day()
 u.log("LIGHT DISTRIBUTION PASS")
+
+# Four lanes along +X, angled two-lane crossing, separate single-lane guide.
+def rail_count(key):
+    return manager.get_editor_property(key).get_instance_count()
+
+def wave_sides():
+    batch=manager.get_editor_property("wave_posts")
+    return {round(batch.get_instance_transform(i,True).translation.y) for i in range(batch.get_instance_count())}
+
+assert wave_sides()=={-850,850}
+tube_count=rail_count("tube_rails")
+both_count=rail_count("wave_rails")
+assert tube_count and both_count and rail_count("wave_terminals")>=4
+# The two-lane spline is rotated, so measure signed distances in its local space.
+def tube_sides():
+    batch=manager.get_editor_property("tube_posts")
+    origin=b.get_actor_location()
+    right=b.get_actor_right_vector()
+    return {round((batch.get_instance_transform(i,True).translation-origin).dot(right))
+            for i in range(batch.get_instance_count())}
+
+for two,four in [(-150,20),(-150,250),(250,-150),(0,0),(20,20)]:
+    manager.set_editor_property("two_lane_guardrail_inset",float(two))
+    manager.set_editor_property("four_lane_guardrail_inset",float(four))
+    manager.rebuild_guardrails()
+    assert wave_sides()=={four-870,870-four},wave_sides()
+    assert tube_sides()=={two-500,500-two},tube_sides()
+u.log("GUARDRAIL INSET PASS")
+# Imported crossing data must survive reconstruction after editing the manager.
+manager.set_editor_property("imported_walks",[u.Vector(50000,0,400),u.Vector(50000,100,400)])
+for extra in (True,False):
+    manager.set_editor_property("two_lane_fourth_rail",extra)
+    manager.rebuild_guardrails()
+    assert len(manager.get_editor_property("imported_walks"))==2
+    assert rail_count("tube_rails")==tube_count and rail_count("wave_rails")==both_count
+    for key,top in [("tube_rails",92.1 if extra else 74.1),("tube_posts",98 if extra else 80),
+                    ("wave_rails",106),("wave_posts",106),("wave_terminals",107.6)]:
+        mesh=manager.get_editor_property(key).static_mesh
+        bounds=mesh.get_bounding_box()
+        assert mesh.get_num_lods()==3 and abs(bounds.max.z-top)<0.1, key
+        if key=="wave_rails":
+            assert abs(bounds.min.z-44)<0.1
+        if key.endswith("_rails"):
+            boxes=mesh.get_editor_property("body_setup").get_editor_property("agg_geom").get_editor_property("box_elems")
+            assert len(boxes)==1 and boxes[0].get_editor_property("center").z+boxes[0].get_editor_property("z")/2>=top-0.1
+for mode,expected in [(u.GuardrailSide.LEFT,{-850}),(u.GuardrailSide.RIGHT,{850}),(u.GuardrailSide.OFF,set()),(u.GuardrailSide.BOTH,{-850,850})]:
+    manager.set_editor_property("four_lane_guardrails",mode)
+    manager.rebuild_guardrails()
+    assert wave_sides()==expected
+    assert rail_count("tube_rails")==tube_count
+assert rail_count("wave_rails")==both_count
+a.set_editor_property("guardrail_side",u.GuardrailSide.LEFT)
+a.bake_current_level()
+assert wave_sides()=={-850}
+manager.set_editor_property("enable_guardrails",False)
+manager.rebuild_guardrails()
+assert not any(rail_count(k) for k in ("wave_posts","wave_rails","wave_terminals","tube_posts","tube_rails"))
+assert poles.get_instance_count()>0
+u.log("GUARDRAIL TEST PASS")

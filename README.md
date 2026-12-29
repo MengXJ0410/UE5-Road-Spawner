@@ -8,6 +8,8 @@
 
 [自动路灯使用指南](Docs/StreetLights.md) · 调整街段间距、斑马线退距、亮灯阈值与性能预算。
 
+[护栏使用指南](Docs/Guardrails.md) · 选择布置侧、切换双车道三杆与四杆、调整路肩位置或单独重建护栏。[开发日志](Docs/DevelopmentLog.md)
+
 ## 安装
 
 目前是源码插件。推荐先在空白、非世界分区的 C++ 测试项目中安装。需要能编译 UE 5.8 C++ 项目的 Visual Studio 工具链，以及 64 位 Python。开发测试使用 Python 3.13。

@@ -28,6 +28,9 @@ public:
 
     UPROPERTY(EditAnywhere, Category="Street Lights", meta=(ToolTip="单独设置这条样条道路的路灯。修改后点击 Bake Current Level 重新生成。"))
     FLampOptions StreetLights;
+    UPROPERTY(EditAnywhere,Category="Guardrails",meta=(ToolTip="按道路绘制方向选择左右侧。单车道不生成护栏。"))
+    EGuardrailSide GuardrailSide=EGuardrailSide::Inherit;
+
     UFUNCTION(CallInEditor, BlueprintCallable, Category="Road", meta=(ToolTip="重新生成当前关卡内所有样条道路、标线和自动路灯。只调整全局路灯参数时可用管理器单独重建路灯。"))
     void BakeCurrentLevel();
 };
